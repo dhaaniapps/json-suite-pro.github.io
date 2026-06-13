@@ -4,6 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Ultimate JSON Suite - Diff, Transform & Gen</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/ajv/8.12.0/ajv7.bundle.js"></script>
   <style>
     :root {
       --primary-color: #3498db;
@@ -339,6 +340,8 @@
         <button onclick="fixJSON('editor1')">🔧 Auto-Fix</button>
         <button onclick="maskPII('editor1')">🔒 Mask PII</button>
         <button onclick="generateTS('editor1')" class="accent">TS Interface</button>
+        <button onclick="generateSchema('editor1')" class="accent">Gen Schema</button>
+        <button onclick="validateWithSchema('editor1')">Validate 🛡️</button>
         <button onclick="viewTree('editor1')">🌳 Tree View</button>
         <button onclick="copyToClipboard('editor1', this)">Copy</button>
         <button class="danger" onclick="clearEditor('editor1')">Clear</button>
@@ -365,6 +368,8 @@
         <button onclick="fixJSON('editor2')">🔧 Auto-Fix</button>
         <button onclick="maskPII('editor2')">🔒 Mask PII</button>
         <button onclick="generateTS('editor2')" class="accent">TS Interface</button>
+        <button onclick="generateSchema('editor2')" class="accent">Gen Schema</button>
+        <button onclick="validateWithSchema('editor2')">Validate 🛡️</button>
         <button onclick="viewTree('editor2')">🌳 Tree View</button>
         <button onclick="copyToClipboard('editor2', this)">Copy</button>
         <button class="danger" onclick="clearEditor('editor2')">Clear</button>
@@ -569,6 +574,112 @@
 
   function capitalize(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
 
+  // Schema Tools
+  function generateSchema(id) {
+    try {
+      const obj = JSON.parse(document.getElementById(id).value);
+      const schema = inferSchema(obj);
+      const schemaStr = JSON.stringify(schema, null, 2);
+
+      const html = `
+        <pre id="generatedSchemaContent">${schemaStr}</pre>
+        <div style="margin-top: 15px; display: flex; gap: 10px;">
+           <button class="primary" onclick="downloadGeneratedSchema()">Download schema.json</button>
+           <button onclick="copyGeneratedSchema(this)">Copy to Clipboard</button>
+        </div>
+      `;
+      showModal("JSON Schema (Draft 7)", html);
+    } catch (e) { alert("Invalid JSON: " + e.message); }
+  }
+
+  function downloadGeneratedSchema() {
+    const content = document.getElementById('generatedSchemaContent').innerText;
+    const blob = new Blob([content], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = "schema.json"; a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  function copyGeneratedSchema(btn) {
+    const content = document.getElementById('generatedSchemaContent').innerText;
+    navigator.clipboard.writeText(content).then(() => {
+      const old = btn.innerText;
+      btn.innerText = "Copied!";
+      setTimeout(() => btn.innerText = old, 2000);
+    });
+  }
+
+  function inferSchema(val) {
+    if (Array.isArray(val)) {
+      return {
+        type: "array",
+        items: val.length > 0 ? inferSchema(val[0]) : {}
+      };
+    } else if (val === null) {
+      return { type: "null" };
+    } else if (typeof val === "object") {
+      const properties = {};
+      const required = [];
+      for (const key in val) {
+        properties[key] = inferSchema(val[key]);
+        required.push(key);
+      }
+      return { type: "object", properties, required };
+    } else {
+      return { type: typeof val };
+    }
+  }
+
+  function validateWithSchema(id) {
+    const content = document.getElementById(id).value;
+    try {
+      JSON.parse(content);
+    } catch(e) {
+      alert("Please ensure the editor contains valid JSON first.");
+      return;
+    }
+
+    const html = `
+      <div style="display: flex; flex-direction: column; gap: 10px;">
+        <p>Paste your JSON Schema below to validate the current editor content:</p>
+        <textarea id="schemaInput" style="height: 200px; font-family: monospace; padding: 10px;" placeholder='{ "type": "object", "properties": { ... } }'></textarea>
+        <button class="primary" onclick="performValidation('${id}')">Run Validation</button>
+        <div id="validationResult" style="margin-top: 10px; padding: 15px; border-radius: 8px; font-size: 0.9rem; display: none;"></div>
+      </div>
+    `;
+    showModal("JSON Schema Validator", html);
+  }
+
+  function performValidation(editorId) {
+    const data = JSON.parse(document.getElementById(editorId).value);
+    const schemaStr = document.getElementById('schemaInput').value;
+    const resultDiv = document.getElementById('validationResult');
+    resultDiv.style.display = 'block';
+
+    try {
+      const schema = JSON.parse(schemaStr);
+      // ajv7 is the global provided by the ajv7.bundle.js
+      const ajv = new ajv7();
+      const validate = ajv.compile(schema);
+      const valid = validate(data);
+
+      if (valid) {
+        resultDiv.style.background = "var(--added-bg)";
+        resultDiv.style.color = "var(--added-color)";
+        resultDiv.innerHTML = "<b>✅ Validation Passed!</b><br>The data conforms perfectly to the schema.";
+      } else {
+        resultDiv.style.background = "var(--removed-bg)";
+        resultDiv.style.color = "var(--removed-color)";
+        resultDiv.innerHTML = "<b>❌ Validation Failed:</b><pre style='margin-top:10px; background: rgba(0,0,0,0.05)'>" + JSON.stringify(validate.errors, null, 2) + "</pre>";
+      }
+    } catch (e) {
+      resultDiv.style.background = "var(--removed-bg)";
+      resultDiv.style.color = "var(--removed-color)";
+      resultDiv.innerHTML = "<b>⚠️ Schema Error:</b> " + e.message;
+    }
+  }
+
   // Tree View
   function viewTree(id) {
     try {
@@ -671,16 +782,24 @@
   }
 
   function renderTable(diffs) {
-    let html = `<table class="diff-table"><thead><tr><th style="width:35%">Path</th><th style="width:10%">Type</th><th>Values</th></tr></thead><tbody>`;
-    html += diffs.map(d => `
+    let html = `<table class="diff-table"><thead><tr><th style="width:30%">Path</th><th style="width:10%">Type</th><th style="width:40%">Values</th><th style="width:20%">Actions</th></tr></thead><tbody>`;
+    html += diffs.map(d => {
+      const globalIndex = lastDiffs.indexOf(d);
+      return `
       <tr class="diff-row-${d.type}">
         <td class="path-cell" onclick="copyText('${d.path}')">${d.path}</td>
         <td style="text-align:center"><b>${d.type === 'added' ? '+' : d.type === 'removed' ? '-' : '~'}</b></td>
         <td style="font-family:monospace; font-size:12px;">${d.type === 'changed' ?
           `Old: ${JSON.stringify(d.oldValue)}<br>New: ${JSON.stringify(d.newValue)}` :
           JSON.stringify(d.value || d.oldValue)}</td>
+        <td>
+           <div style="display:flex; gap:5px;">
+             <button onclick="syncDiff(${globalIndex}, 'left')" title="Apply to Source (Source ← Target)">⬅️</button>
+             <button onclick="syncDiff(${globalIndex}, 'right')" title="Apply to Target (Source → Target)">➡️</button>
+           </div>
+        </td>
       </tr>
-    `).join('');
+    `}).join('');
     html += `</tbody></table>`;
     document.getElementById("diffOutput").innerHTML = html || '<div style="text-align:center; padding:20px;">No differences found.</div>';
   }
@@ -801,6 +920,67 @@
       el.value = JSON.stringify(obj, null, 2);
       el.dispatchEvent(new Event('input'));
     } catch (e) { alert("Invalid JSON"); }
+  }
+
+  function syncDiff(index, direction) {
+    const d = lastDiffs[index];
+    if (!d) return;
+
+    try {
+      const v1 = document.getElementById("editor1").value;
+      const v2 = document.getElementById("editor2").value;
+      let obj1 = JSON.parse(v1);
+      let obj2 = JSON.parse(v2);
+
+      if (direction === 'left') { // Target -> Source
+        if (d.type === 'added') setValueByPath(obj1, d.path, d.value);
+        else if (d.type === 'removed') deleteValueByPath(obj1, d.path);
+        else if (d.type === 'changed') setValueByPath(obj1, d.path, d.newValue);
+        document.getElementById("editor1").value = JSON.stringify(obj1, null, 2);
+        document.getElementById("editor1").dispatchEvent(new Event('input'));
+      } else { // Source -> Target
+        if (d.type === 'added') deleteValueByPath(obj2, d.path);
+        else if (d.type === 'removed') setValueByPath(obj2, d.path, d.value || d.oldValue);
+        else if (d.type === 'changed') setValueByPath(obj2, d.path, d.oldValue);
+        document.getElementById("editor2").value = JSON.stringify(obj2, null, 2);
+        document.getElementById("editor2").dispatchEvent(new Event('input'));
+      }
+      compareJSON(); // Refresh diffs
+    } catch (e) { alert("Sync failed: " + e.message); }
+  }
+
+  function setValueByPath(obj, path, value) {
+    if (!path || path === 'root') return value;
+    const parts = path.split(/\.|\[|\]/).filter(p => p !== "");
+    let current = obj;
+    for (let i = 0; i < parts.length - 1; i++) {
+      const part = parts[i];
+      const nextPart = parts[i + 1];
+      if (!(part in current)) {
+        current[part] = /^\d+$/.test(nextPart) ? [] : {};
+      }
+      current = current[part];
+    }
+    current[parts[parts.length - 1]] = value;
+    return obj;
+  }
+
+  function deleteValueByPath(obj, path) {
+    if (!path || path === 'root') return undefined;
+    const parts = path.split(/\.|\[|\]/).filter(p => p !== "");
+    let current = obj;
+    for (let i = 0; i < parts.length - 1; i++) {
+      const part = parts[i];
+      if (!(part in current)) return obj;
+      current = current[part];
+    }
+    const lastPart = parts[parts.length - 1];
+    if (Array.isArray(current)) {
+      current.splice(parseInt(lastPart), 1);
+    } else {
+      delete current[lastPart];
+    }
+    return obj;
   }
 
   function shareLink() {
